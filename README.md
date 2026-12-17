@@ -20,7 +20,7 @@ python3 main.py commit --provider codyssey --safe-mode
 python3 main.py pr --base main --provider codyssey --safe-mode
 ```
 
-첫 명령은 스테이징한 변경으로 `fix: 빈 목록의 평균 계산 시 0 반환` 같은 제목을 만듭니다. 두 번째는 `main`과 현재 브랜치의 차이로 제목과 Why, What, How to Test 세 항목을 만듭니다. [전체 출력 예시](GUIDE.md#4-출력-예시) · [옵션과 사용법](GUIDE.md) · [모의 시연](평가시연.md) · [Gemini 실호출 결과](LIVE.md)
+첫 명령은 스테이징한 변경으로 `fix: 빈 목록의 평균 계산 시 0 반환` 같은 제목을 만듭니다. 두 번째는 `main`과 현재 브랜치의 차이로 제목과 Why, What, How to Test 세 항목을 만듭니다. [전체 출력 예시](GUIDE.md#4-출력-예시) · [옵션과 사용법](GUIDE.md) · [모의 시연](평가시연.md) · [코디세이·Gemini 실호출 결과](LIVE.md)
 
 ## 평가 문항별 바로가기
 
