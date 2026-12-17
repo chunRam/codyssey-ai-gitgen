@@ -166,7 +166,8 @@ class LocalCLI(unittest.TestCase):
             body = json.loads(req.data)
             self.assertEqual(body["model"], "gpt-5.4-mini")
             self.assertEqual(body["max_completion_tokens"], 384)
-            self.assertEqual(body["response_format"]["type"], "json_schema")
+            self.assertNotIn("response_format", body)
+            self.assertIn("JSON", body["messages"][0]["content"])
             self.assertNotIn("reasoning", body)
             self.assertIn("provider=codyssey", log)
         self.cli("commit", "--provider", "gemini", replies=[gemini(COMMIT)])
@@ -185,6 +186,14 @@ class LocalCLI(unittest.TestCase):
             self.assertNotIn("sk-cody-live-test", log)
             req = self.http.call_args.args[0]
             self.assertEqual(req.get_header("Authorization"), "Bearer sk-cody-live-test")
+
+    def test_codyssey_unsupported_feature(self):
+        os.environ["CODYSSEY_API_KEY"] = "sk-cody-live-test"
+        payload = io.BytesIO(b'{"error":{"message":"Requested feature is not supported."}}')
+        err = HTTPError("offline", 400, "", {}, payload)
+        log = self.cli("commit", code=1, calls=1, replies=[err])
+        self.assertIn("지원하지 않는 요청 옵션", log)
+        self.assertNotIn("Requested feature", log)
 
     def test_openrouter(self):
         os.environ["OPENROUTER_API_KEY"] = "placeholder"

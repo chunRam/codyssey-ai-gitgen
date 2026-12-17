@@ -343,11 +343,15 @@ class CodysseyClient(ChatCompletionsClient):
     api_url = "https://copa.codyssey.kr/v1/chat/completions"
 
     def build_request(self, system, prompt, schema):
-        url, headers, body = super().build_request(system, prompt, schema)
+        # 코디세이는 response_format을 거부한다. 프롬프트로 JSON을 요청하고 로컬에서 검증한다.
+        url, headers, body = super().build_request(system, prompt, schema=None)
         body["max_completion_tokens"] = self.max_tokens
         return url, headers, body
 
     def http_error(self, code, detail):
+        if code == 400 and "feature is not supported" in detail.lower():
+            return AIError("코디세이가 지원하지 않는 요청 옵션이 있습니다 [HTTP 400]",
+                           "코디세이 API 콘솔의 OpenAI 호환 요청 예제와 전송 옵션을 비교하세요.")
         if code in (401, 403):
             return AIError(f"코디세이 인증 또는 권한 오류 [HTTP {code}]",
                            "CODYSSEY_API_KEY가 OpenAI 호환 키인지, 모델 사용 권한이 있는지 확인하세요.")
