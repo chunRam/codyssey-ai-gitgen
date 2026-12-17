@@ -168,31 +168,35 @@ def print_settings(args: argparse.Namespace) -> None:
     )
 
 
-def report_changes(changes: GitChanges) -> None:
+def report_changes(changes: GitChanges, safe_mode: bool) -> None:
     """수집한 git 변경 사항을 요약해서 보여준다."""
     print(f"[INFO] Git status 수집 완료: {len(changes.files)}개 파일 변경 감지")
     for change in changes.files[:MAX_LISTED_FILES]:
-        print(f"         {change.status:>2} {change.path}")
+        path = safety.mask_secrets(change.path)[0] if safe_mode else change.path
+        print(f"         {change.status:>2} {path}")
     if len(changes.files) > MAX_LISTED_FILES:
         print(f"         ... 외 {len(changes.files) - MAX_LISTED_FILES}개")
     print(
         f"[INFO] Git diff 수집 완료: {changes.diff_line_count}줄 "
-        f"({changes.diff_source})"
+        f"({safety.mask_secrets(changes.diff_source)[0] if safe_mode else changes.diff_source})"
     )
 
 
-def apply_safety(args: argparse.Namespace, changes: GitChanges) -> GitChanges:
+def build_prompt(args: argparse.Namespace, changes: GitChanges) -> str:
     """--safe-mode 면 마스킹·전송량 제한을 적용하고, 꺼져 있으면 민감정보 의심 시 경고만 한다."""
     if not args.safe_mode:
-        suspected = safety.count_secrets(changes.diff)
+        prompt = prompts.build_user_prompt(changes, args.context)
+        suspected = safety.count_secrets(prompt)
         if suspected:
             print(
-                f"[WARN] diff 에 민감정보로 의심되는 패턴 {suspected}건이 있습니다. "
+                f"[WARN] 입력에 민감정보로 의심되는 패턴 {suspected}건이 있습니다. "
                 "--safe-mode 사용을 권장합니다."
             )
-        return changes
+        return prompt
 
     safe_changes, report = safety.apply_safe_mode(changes)
+    context, counts = safety.mask_secrets(args.context)
+    report.masked.update(counts)
     if report.masked_total:
         detail = ", ".join(f"{name} {count}" for name, count in report.masked.items())
         print(f"[SAFE] 민감정보 {report.masked_total}건 마스킹: {detail}")
@@ -205,7 +209,7 @@ def apply_safety(args: argparse.Namespace, changes: GitChanges) -> GitChanges:
             f"{safety.MAX_LINES}줄)"
         )
     print(f"[SAFE] AI 전송 예정 diff: {safe_changes.diff_line_count}줄")
-    return safe_changes
+    return prompts.build_user_prompt(safe_changes, context)
 
 
 def create_client(args: argparse.Namespace) -> BaseClient | None:
@@ -259,8 +263,10 @@ def generate_draft(args, system, user_prompt, schema, parse, validate):
             response = call_ai(client, system, prompt, schema)
             if response is None:
                 return None
+            draft = None  # 재요청의 JSON 파싱이 실패해도 이전 초안을 재사용하지 않는다.
+            answer = safety.mask_secrets(response.text)[0] if args.safe_mode else response.text
             try:
-                draft = parse(response.text)
+                draft = parse(answer)
                 result = validate(draft)
             except AIError as error:  # JSON 이 아닌 답변
                 result = ValidationResult(errors=[error.message])
@@ -273,7 +279,7 @@ def generate_draft(args, system, user_prompt, schema, parse, validate):
                 print(f"         - {error}")
             if attempt < MAX_API_CALLS:
                 print("[INFO] 위반 내용을 알려주고 1회 재요청합니다.")
-                prompt = prompts.build_retry_prompt(user_prompt, response.text, result.errors)
+                prompt = prompts.build_retry_prompt(user_prompt, answer, result.errors)
     finally:
         print(f"[INFO] AI API 호출 횟수: {client.call_count}회 (최대 {MAX_API_CALLS}회)")
 
@@ -284,14 +290,16 @@ def generate_draft(args, system, user_prompt, schema, parse, validate):
 
 
 def finalize(draft, result: ValidationResult, fix, validate):
-    """재요청 후에도 남은 위반은 후처리로 다듬고, 그래도 남는 문제와 권장 사항은 경고로 알린다."""
+    """재요청 후에도 남은 위반은 후처리로 다듬고, 필수 규칙 위반이 남으면 출력을 중단한다."""
     if not result.ok:
         draft, notes = fix(draft)
         for note in notes:
             print(f"[FIX] {note}")
         result = validate(draft)
-    for error in result.errors:
-        print(f"[WARN] {error} 직접 수정이 필요합니다.")
+    if not result.ok:
+        print_error("초안 생성 실패. " + " ".join(result.errors),
+                    "변경 내용을 확인하고 --context 로 배경을 보충해 보세요.")
+        return None
     for warning in result.warnings:
         print(f"[WARN] {warning}")
     return draft
@@ -309,12 +317,10 @@ def run_commit(args: argparse.Namespace) -> int:
     if changes.is_empty:
         print("[INFO] 변경 사항이 없습니다. 커밋 메시지를 생성하지 않고 종료합니다.")
         return EXIT_OK
-    report_changes(changes)
+    report_changes(changes, args.safe_mode)
     if not changes.diff.strip():
         print("[HINT] 새 파일만 있어 diff 가 비어 있습니다. git add 후 실행하면 파일 내용까지 반영됩니다.")
-    changes = apply_safety(args, changes)
-
-    user_prompt = prompts.build_user_prompt(changes, args.context)
+    user_prompt = build_prompt(args, changes)
     generated = generate_draft(
         args, prompts.COMMIT_SYSTEM, user_prompt, prompts.COMMIT_SCHEMA,
         prompts.parse_commit, formatter.validate_commit,
@@ -323,6 +329,8 @@ def run_commit(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     draft = finalize(*generated, formatter.fix_commit, formatter.validate_commit)
 
+    if draft is None:
+        return EXIT_ERROR
     print("[DONE] 커밋 메시지 생성 완료\n")
     print(formatter.render_commit(draft))
     return EXIT_OK
@@ -337,14 +345,13 @@ def run_pr(args: argparse.Namespace) -> int:
         print_error(error.message, error.hint)
         return EXIT_ERROR
 
-    print(f"[INFO] 현재 브랜치: {changes.branch or '(detached HEAD)'} (기준: {args.base})")
+    info = f"[INFO] 현재 브랜치: {changes.branch or '(detached HEAD)'} (기준: {args.base})"
+    print(safety.mask_secrets(info)[0] if args.safe_mode else info)
     if changes.is_empty:
         print("[INFO] 변경 사항이 없습니다. PR 초안을 생성하지 않고 종료합니다.")
         return EXIT_OK
-    report_changes(changes)
-    changes = apply_safety(args, changes)
-
-    user_prompt = prompts.build_user_prompt(changes, args.context)
+    report_changes(changes, args.safe_mode)
+    user_prompt = build_prompt(args, changes)
     generated = generate_draft(
         args, prompts.PR_SYSTEM, user_prompt, prompts.PR_SCHEMA,
         prompts.parse_pr, formatter.validate_pr,
@@ -353,6 +360,8 @@ def run_pr(args: argparse.Namespace) -> int:
         return EXIT_ERROR
     draft = finalize(*generated, formatter.fix_pr, formatter.validate_pr)
 
+    if draft is None:
+        return EXIT_ERROR
     print("[DONE] PR 초안 생성 완료\n")
     print(formatter.render_pr(draft))
     return EXIT_OK

@@ -66,12 +66,7 @@ def limit_diff(diff: str, max_files: int, max_lines: int) -> tuple[str, int, int
         lines = lines[:max_lines]
 
     text = "\n".join(lines)
-    if omitted_files or omitted_lines:
-        text += (
-            f"\n... [safe-mode] 파일 {omitted_files}개, {omitted_lines}줄 생략 "
-            f"(최대 {max_files}개 파일 / {max_lines}줄)\n"
-        )
-    elif text:
+    if text:
         text += "\n"
     return text, omitted_files, omitted_lines
 
@@ -79,13 +74,23 @@ def limit_diff(diff: str, max_files: int, max_lines: int) -> tuple[str, int, int
 def apply_safe_mode(changes: GitChanges) -> tuple[GitChanges, SafetyReport]:
     """마스킹 → 전송량 제한 순서로 적용한 새 GitChanges 와 처리 보고서를 돌려준다."""
     report = SafetyReport()
-    masked_diff, report.masked = mask_secrets(changes.diff)
+
+    def mask(text: str) -> str:
+        cleaned, counts = mask_secrets(text)
+        report.masked.update(counts)
+        return cleaned
+
     limited_diff, report.omitted_files, report.omitted_lines = limit_diff(
-        masked_diff, MAX_FILES, MAX_LINES
+        mask(changes.diff), MAX_FILES, MAX_LINES
     )
+    source = mask(changes.diff_source)
+    if report.omitted_files or report.omitted_lines or len(changes.files) > MAX_FILES:
+        source += " (safe-mode로 일부 변경 생략. 보이는 내용만 요약할 것)"
     safe_changes = replace(
         changes,
-        files=changes.files[:MAX_FILES],
+        branch=mask(changes.branch),
+        diff_source=source,
+        files=[replace(item, path=mask(item.path)) for item in changes.files[:MAX_FILES]],
         diff=limited_diff,
     )
     return safe_changes, report

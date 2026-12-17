@@ -15,6 +15,7 @@ import socket
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from http.client import HTTPException
 
 DEFAULT_TIMEOUT = 60  # 초
 AUTO_PROVIDER = "auto"
@@ -113,12 +114,19 @@ class BaseClient:
             if isinstance(error.reason, (TimeoutError, socket.timeout)):
                 raise self._timeout_error()
             raise AIError(
-                f"네트워크 오류로 AI 서버에 연결하지 못했습니다: {error.reason}",
+                "네트워크 오류로 AI 서버에 연결하지 못했습니다.",
                 "인터넷 연결을 확인하세요.",
             )
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, UnicodeDecodeError):
             raise AIError("AI 서버 응답을 해석할 수 없습니다 (JSON 아님).")
-        return self.parse_response(data)
+        except (HTTPException, OSError):
+            raise AIError("AI 서버와의 통신이 중단되었습니다.", "네트워크 상태를 확인하세요.")
+        except ValueError:
+            raise AIError("요청을 구성할 수 없습니다.", "API Key와 모델 이름을 확인하세요.")
+        try:
+            return self.parse_response(data)
+        except (AttributeError, KeyError, TypeError, IndexError):
+            raise AIError("AI 서버 응답 JSON의 구조가 예상과 다릅니다.")
 
     def empty_answer_error(self, truncated: bool, finish_reason: str) -> AIError:
         if truncated:
@@ -140,27 +148,27 @@ class BaseClient:
         try:
             payload = json.loads(error.read().decode("utf-8"))
             detail = str(payload.get("error", {}).get("message", ""))
-        except (json.JSONDecodeError, UnicodeDecodeError, OSError, AttributeError):
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, HTTPException, AttributeError):
             pass
         code = error.code
+        # 오류 본문에는 요청 데이터나 키가 반사될 수 있어 원인 분류에만 쓴다.
         specific = self.http_error(code, detail)
         if specific is not None:
             return specific
 
-        suffix = f" ({detail})" if detail else ""
         if code in (401, 403):
-            return AIError(f"인증에 실패했습니다 [HTTP {code}]{suffix}",
+            return AIError(f"인증에 실패했습니다 [HTTP {code}]",
                            f"{self.key_env} 값과 키 권한을 확인하세요.")
         if code == 404:
-            return AIError(f"모델 '{self.model}' 을 찾을 수 없습니다 [HTTP {code}]{suffix}",
+            return AIError(f"모델 '{self.model}' 을 찾을 수 없습니다 [HTTP {code}]",
                            f"--model 옵션의 모델 이름을 확인하세요. (예: --model {self.default_model})")
         if code == 429:
-            return AIError(f"요청 한도를 초과했습니다 [HTTP {code}]{suffix}",
+            return AIError(f"요청 한도를 초과했습니다 [HTTP {code}]",
                            "잠시 후 다시 시도하세요. 무료 사용량은 분당/일일 호출 수 제한이 있습니다.")
         if code >= 500:
-            return AIError(f"AI 서버 오류입니다 [HTTP {code}]{suffix}",
+            return AIError(f"AI 서버 오류입니다 [HTTP {code}]",
                            "서버 측 문제입니다. 잠시 후 다시 시도하세요.")
-        return AIError(f"AI API 요청이 거부되었습니다 [HTTP {code}]{suffix}",
+        return AIError(f"AI API 요청이 거부되었습니다 [HTTP {code}]",
                        "--model / --temperature / --max-tokens 등 옵션 값을 확인하세요.")
 
 
@@ -199,7 +207,7 @@ class GeminiClient(BaseClient):
     def http_error(self, code, detail):
         # 형식이 틀린 키는 400, 삭제·만료된 키는 401 로 거부된다.
         if (code == 400 and "API key" in detail) or code == 401:
-            return AIError(f"API Key 가 유효하지 않습니다 [HTTP {code}] ({detail})",
+            return AIError(f"API Key 가 유효하지 않습니다 [HTTP {code}]",
                            f"{self.key_env} 의 키가 삭제·만료되었거나 잘못 입력되었을 수 있습니다. "
                            "https://aistudio.google.com/apikey 에서 사용 중인 키를 확인하거나 재발급하세요.")
         return None
@@ -309,24 +317,22 @@ class OpenRouterClient(BaseClient):
         return self.api_url, headers, body
 
     def http_error(self, code, detail):
-        suffix = f" ({detail})" if detail else ""
         if code == 401:
-            return AIError(f"API Key 가 유효하지 않습니다 [HTTP {code}]{suffix}",
+            return AIError(f"API Key 가 유효하지 않습니다 [HTTP {code}]",
                            f"{self.key_env} 값을 확인하거나 키를 재발급하세요.")
         if code == 429:
-            return AIError(f"무료 모델 요청 한도를 초과했습니다 [HTTP {code}]{suffix}",
+            return AIError(f"무료 모델 요청 한도를 초과했습니다 [HTTP {code}]",
                            "무료 모델은 분당·일일 요청 수 제한이 있습니다. 잠시 후 다시 시도하거나 "
                            "--model 로 다른 무료 모델을 지정하세요.")
         if code in (400, 404) and "model" in detail.lower():
-            return AIError(f"모델 '{self.model}' 을 사용할 수 없습니다 [HTTP {code}]{suffix}",
+            return AIError(f"모델 '{self.model}' 을 사용할 수 없습니다 [HTTP {code}]",
                            "무료 모델 목록에서 ID 를 확인하세요: https://openrouter.ai/models?max_price=0")
         return None
 
     def parse_response(self, data):
         # OpenRouter 는 상위 공급자의 오류를 HTTP 200 + error 객체로 돌려주기도 한다.
         if isinstance(data.get("error"), dict):
-            error = data["error"]
-            raise AIError(f"AI 공급자 오류입니다 (code={error.get('code')}): {error.get('message', '')}",
+            raise AIError("AI 공급자가 요청을 처리하지 못했습니다.",
                           "잠시 후 다시 시도하거나 --model 로 다른 모델을 지정하세요.")
 
         choices = data.get("choices") or []

@@ -108,12 +108,12 @@ def get_status() -> list[FileChange]:
 
 def get_diff(*args: str) -> str:
     # --no-color: 사용자 git 설정과 상관없이 색상 코드(ESC 문자) 없는 순수 텍스트를 받는다.
-    return run_git("diff", "--no-color", *args)
+    return run_git("diff", "--no-color", "--no-ext-diff", "--no-textconv", *args, "--")
 
 
 def get_diff_files(*args: str) -> list[FileChange]:
     """git diff --name-status 로 diff 범위 안의 파일 목록을 얻는다. 한 줄 = "상태<TAB>경로"."""
-    output = run_git("diff", "--name-status", *args)
+    output = run_git("diff", "--name-status", "--no-ext-diff", *args, "--")
     changes: list[FileChange] = []
     for line in output.splitlines():
         parts = line.split("\t")
@@ -147,7 +147,12 @@ def collect_pr_changes(base: str) -> GitChanges:
     브랜치에 커밋된 변경이 없으면, 아직 커밋하지 않은 working tree 변경으로 대신한다.
     """
     try:
-        run_git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}")
+        run_git("rev-parse", "--verify", "--quiet", "HEAD")
+    except GitError:
+        # 첫 커밋 전에는 비교할 HEAD가 없으므로 현재 변경만 수집한다.
+        return collect_commit_changes()
+    try:
+        run_git("rev-parse", "--verify", "--quiet", "--end-of-options", f"{base}^{{commit}}")
     except GitError:
         raise GitError(
             f"기준 브랜치 '{base}' 를 찾을 수 없습니다.",

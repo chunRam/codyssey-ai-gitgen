@@ -22,7 +22,6 @@ from prompts import (
 )
 
 COMMIT_BODY_MAX_ITEMS = 2
-EMPTY_SECTION_PLACEHOLDER = "(AI 가 작성하지 못했습니다. 직접 채워 주세요)"
 FRAME_WIDTH = 40
 
 # "feat: 요약", "fix(auth): 요약" 형태. (auth) 같은 범위 표기는 선택.
@@ -118,13 +117,8 @@ def fix_pr(draft: PRDraft) -> tuple[PRDraft, list[str]]:
     if len(title) > PR_TITLE_MAX:
         title = truncate_title(title, PR_TITLE_MAX)
         notes.append(f"PR 제목을 {PR_TITLE_MAX}자 이내로 잘랐습니다.")
-    sections = {}
-    for (header, items), key in zip(_pr_sections(draft), ("why", "what", "how_to_test")):
-        if not items:
-            items = [EMPTY_SECTION_PLACEHOLDER]
-            notes.append(f"비어 있는 '## {header}' 섹션에 안내 문구를 넣었습니다.")
-        sections[key] = items
-    return replace(draft, title=title, **sections), notes
+    # 누락된 변경 배경이나 테스트 방법을 임의로 채우지 않는다.
+    return replace(draft, title=title), notes
 
 
 # ──────────────────────────────────────────────────────────────
