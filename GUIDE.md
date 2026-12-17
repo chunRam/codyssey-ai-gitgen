@@ -1,12 +1,12 @@
 # codyssey-ai-gitgen
 
-Git 변경 사항(`git status`, `git diff`)을 읽고 AI(**Google Gemini** 또는 **OpenRouter**)로 **커밋 메시지**와 **PR 제목/본문 초안**을 만들어 주는 터미널 도구입니다.
+Git 변경 사항(`git status`, `git diff`)을 읽고 AI(**코디세이**, **Google Gemini**, **OpenRouter**)로 **커밋 메시지**와 **PR 제목/본문 초안**을 만들어 주는 터미널 도구입니다.
 
 - 생성 결과는 **초안**입니다. 터미널에 출력만 하고 `git commit`, `git push`, PR 생성은 하지 않습니다. 내용을 검토한 뒤 직접 복사해서 쓰세요.
 - 표준 라이브러리만 사용하므로 `pip install`이 필요 없습니다.
 
 ```
-git status / git diff 수집 → (safe-mode) 마스킹·전송량 제한 → AI API 호출 (Gemini / OpenRouter)
+git status / git diff 수집 → (safe-mode) 마스킹·전송량 제한 → AI API 호출 (Codyssey / Gemini / OpenRouter)
   → 형식 검증 (위반 시 1회 재요청 → 후처리) → 구분선으로 나눠 출력
 ```
 
@@ -36,7 +36,15 @@ python3 -B -m unittest -v
 
 **여기부터는 실제 연동용 설명입니다.** `main.py commit`과 `main.py pr`은 변경과 키가 있으면 외부로 요청합니다. 전송 허가와 요금을 먼저 확인하세요. 시연 중에는 설정할 필요가 없습니다.
 
-키는 환경변수로만 읽습니다. Gemini는 `GEMINI_API_KEY`, OpenRouter는 `OPENROUTER_API_KEY`를 사용합니다. [Gemini 키 관리](https://aistudio.google.com/apikey) 또는 [OpenRouter 키 관리](https://openrouter.ai/settings/keys)에서 발급받은 키 중 하나를 사용합니다. 아래는 macOS 기본 셸인 zsh에서 값을 화면과 명령 기록에 남기지 않고 입력하는 예시입니다.
+[코디세이 API 콘솔](https://usr.codyssey.kr/public-api-console)의 **OpenAI 호환** 키를 `CODYSSEY_API_KEY`로 설정합니다. 셸 환경변수 또는 `main.py`와 같은 디렉터리의 `.env`에 아래 형식으로 저장할 수 있습니다. 같은 이름이면 셸 값이 우선합니다. 다른 저장소에서 실행하더라도 그 저장소의 `.env`를 읽지 않습니다.
+
+```dotenv
+CODYSSEY_API_KEY=발급받은키
+```
+
+`LLM_API_KEY`는 자동으로 사용하지 않습니다. 코디세이의 Anthropic 호환 키는 지원하지 않습니다. 코디세이 요청은 `https://copa.codyssey.kr/v1/chat/completions`로 보냅니다. 다른 공급자로 자동 재시도하지 않습니다.
+
+Gemini는 `GEMINI_API_KEY`, OpenRouter는 `OPENROUTER_API_KEY`를 사용합니다. [Gemini 키 관리](https://aistudio.google.com/apikey) 또는 [OpenRouter 키 관리](https://openrouter.ai/settings/keys)에서 발급받은 키 중 하나를 사용합니다. 아래는 macOS 기본 셸인 zsh에서 값을 화면과 명령 기록에 남기지 않고 입력하는 예시입니다.
 
 ```zsh
 read -rs 'GEMINI_API_KEY?Gemini 키 입력 후 Enter를 누르세요 '
@@ -45,11 +53,12 @@ export GEMINI_API_KEY
 [[ -n "$GEMINI_API_KEY" ]] && echo "설정됨"
 ```
 
-OpenRouter는 위 변수명을 `OPENROUTER_API_KEY`로 바꿉니다. 사용 후에는 해당 터미널에서 `unset GEMINI_API_KEY` 또는 `unset OPENROUTER_API_KEY`로 지울 수 있습니다. 키를 소스, 설정 파일, `--context`에 넣지 마세요.
+OpenRouter는 위 변수명을 `OPENROUTER_API_KEY`로 바꿉니다. 사용 후에는 해당 터미널에서 `unset GEMINI_API_KEY` 또는 `unset OPENROUTER_API_KEY`로 지울 수 있습니다. 키를 소스, Git에 올릴 파일, `--context`에 넣지 마세요.
 
-**어떤 공급자를 쓰나요?** `--provider`로 정합니다. 기본값 `auto`는 키가 설정된 공급자를 **gemini → openrouter 순서**로 찾아 씁니다.
+**어떤 공급자를 쓰나요?** `--provider`로 정합니다. 기본값 `auto`는 키가 설정된 공급자를 **codyssey → gemini → openrouter 순서**로 찾아 씁니다.
 
 ```bash
+python3 main.py commit --provider codyssey --safe-mode  # 코디세이 전용, 기본 gpt-5.4-mini
 python3 main.py commit                          # auto: 등록된 키에 따라 자동 선택
 python3 main.py commit --provider openrouter    # OpenRouter 강제
 python3 main.py commit --provider openrouter --model nvidia/nemotron-3-super-120b-a12b:free   # 다른 무료 모델
@@ -85,8 +94,8 @@ fi
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
-| `--provider` | `auto` | AI 공급자: `auto`, `gemini`, `openrouter` |
-| `--model` | gemini: `gemini-2.5-flash`<br>openrouter: `nvidia/nemotron-3-ultra-550b-a55b:free` | 사용할 모델 (openrouter 는 `:free` 모델만) |
+| `--provider` | `auto` | AI 공급자: `auto`, `codyssey`, `gemini`, `openrouter` |
+| `--model` | codyssey: `gpt-5.4-mini`<br>gemini: `gemini-2.5-flash`<br>openrouter: `nvidia/nemotron-3-ultra-550b-a55b:free` | 사용할 모델 (openrouter 는 `:free` 모델만) |
 | `--temperature` | `0.3` | 0.0~2.0. 낮을수록 매번 비슷한 결과, 높을수록 표현이 다양해짐 |
 | `--max-tokens` | `2048` | 응답 최대 토큰 수 (추론 토큰 포함) |
 | `--thinking-budget` | `0` | 추론 토큰 예산(gemini-2.5 계열, OpenRouter 추론 모델). `0`=끔, `-1`=모델이 자동 결정 |
@@ -250,13 +259,13 @@ AI의 답을 그대로 쓰지 않고 아래 규칙으로 검사합니다.
 
 ## 6. 민감정보 대응 (safe-mode)
 
-`git diff`는 **선택한 외부 AI 서비스(Gemini 또는 OpenRouter)로 전송**됩니다. diff에 API Key나 개인정보가 섞여 있으면 그대로 외부로 나갈 수 있습니다.
+`git diff`는 **선택한 외부 AI 서비스(코디세이, Gemini, OpenRouter)로 전송**됩니다. diff에 API Key나 개인정보가 섞여 있으면 그대로 외부로 나갈 수 있습니다.
 
 `--safe-mode`를 켜면 전송 전에 다음을 적용합니다. 마스킹 대상에는 diff, 파일 경로, 브랜치, 비교 범위, 변경 이유와 재요청에 포함되는 이전 답변이 들어갑니다.
 
 | 정책 | 내용 |
 |---|---|
-| (A) 마스킹 | API Key 형태의 토큰(Google `AIza…`/`AQ.…`, OpenAI·OpenRouter `sk-…`, GitHub `ghp_…`, AWS `AKIA…`, Slack `xox…`)과 이메일 주소를 `[MASKED:종류]`로 바꿈 |
+| (A) 마스킹 | API Key 형태의 토큰(Google `AIza…`/`AQ.…`, 코디세이·OpenAI·OpenRouter `sk-…`, GitHub `ghp_…`, AWS `AKIA…`, Slack `xox…`)과 이메일 주소를 `[MASKED:종류]`로 바꿈 |
 | (B) 전송량 제한 | diff를 **최대 10개 파일, 200줄**까지만 전송하고 나머지는 생략 |
 
 ```text
@@ -290,6 +299,7 @@ AI의 답을 그대로 쓰지 않고 아래 규칙으로 검사합니다.
 | 1회 실행당 호출 수 | **최대 2회** (첫 요청 1회 + 형식 위반 시 재요청 1회). 호출을 시도하면 `[INFO] AI API 호출 횟수`로 표시 |
 | 변경 없음 | AI를 호출하지 않고 종료 |
 | 토큰 사용량 | 실행할 때마다 `입력 / 출력 / 추론` 토큰 수를 표시. 비용은 토큰 수에 비례 |
+| 코디세이 | 2026-12-18 콘솔 기준 `gpt-5.4-mini`는 0.5배, `gpt-5.4`는 1배, `gpt-5.5`는 2배입니다. 모델 변경 전 콘솔 문서의 차감 배수와 잔여 토큰을 확인하세요. |
 | OpenRouter 무료 모델 | 과금은 없지만 분당·일일 요청 수 제한이 있습니다(계정 상태에 따라 다름, [공식 문서](https://openrouter.ai/docs/api-reference/limits)). 초과하면 `HTTP 429` 안내가 나옵니다 |
 | Gemini 무료 티어 한도 | 모델별로 요청 수 제한이 있습니다. 개발 중 `gemini-2.5-flash` 무료 티어에서 **요청 20회 한도**를 넘어 `HTTP 429`가 발생했습니다. 최신 한도는 [공식 문서](https://ai.google.dev/gemini-api/docs/rate-limits)를 확인하세요 |
 
@@ -308,7 +318,7 @@ codyssey-ai-gitgen/
 ├── main.py        CLI 진입점: 옵션 해석, 전체 흐름(수집 → 안전 처리 → AI → 검증 → 출력)
 ├── git_utils.py   git status / diff 수집, 저장소 루트 확인
 ├── safety.py      safe-mode: 마스킹, 전송량 제한
-├── ai_client.py   AI REST API 호출(urllib): Gemini / OpenRouter, HTTP·네트워크 오류 처리
+├── ai_client.py   AI REST API 호출(urllib): Codyssey / Gemini / OpenRouter, HTTP·네트워크 오류 처리
 ├── prompts.py     커밋/PR 프롬프트(역할·형식·금지·예시), 응답 JSON 스키마, 파싱
 ├── formatter.py   형식 검증, 후처리, 구분선 출력
 ├── demo.py        일회용 Git 저장소와 모의 HTTP 시연

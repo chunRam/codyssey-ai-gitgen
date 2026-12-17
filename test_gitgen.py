@@ -150,6 +150,42 @@ class LocalCLI(unittest.TestCase):
                 self.assertIn(label, log)
                 self.assertNotIn("offline-placeholder", log)
 
+    def test_codyssey_dotenv_and_auto_selection(self):
+        key = "sk-cody-live-" + "a" * 32
+        Path(".env").write_text(f'LLM_API_KEY=ignored\nCODYSSEY_API_KEY="{key}" # local\n')
+        for cmd, draft in [("commit", COMMIT), ("pr", PR)]:
+            choice = {"message": {"content": json.dumps(draft)}, "finish_reason": "stop"}
+            response = io.BytesIO(json.dumps({"choices": [choice]}).encode())
+            log = self.cli(cmd, "--safe-mode", "--context", key,
+                           "--max-tokens", "384", replies=[response])
+            req = self.http.call_args.args[0]
+            self.assertEqual(req.full_url, "https://copa.codyssey.kr/v1/chat/completions")
+            self.assertEqual(req.get_header("Authorization"), "Bearer " + key)
+            self.assertNotIn(key, log + req.data.decode())
+            self.assertIn("[MASKED:", req.data.decode())
+            body = json.loads(req.data)
+            self.assertEqual(body["model"], "gpt-5.4-mini")
+            self.assertEqual(body["max_completion_tokens"], 384)
+            self.assertEqual(body["response_format"]["type"], "json_schema")
+            self.assertNotIn("reasoning", body)
+            self.assertIn("provider=codyssey", log)
+        self.cli("commit", "--provider", "gemini", replies=[gemini(COMMIT)])
+        self.assertIn("generativelanguage.googleapis.com", self.http.call_args.args[0].full_url)
+
+    def test_codyssey_credentials_and_errors(self):
+        Path(".env").write_text("LLM_API_KEY=sk-or-v1-example\n")
+        self.cli("commit", "--provider", "codyssey", code=1, calls=0)
+        Path(".env").write_text("CODYSSEY_API_KEY=sk-or-v1-example\n")
+        self.cli("commit", code=1, calls=0)
+        os.environ["CODYSSEY_API_KEY"] = "sk-cody-live-test"
+        for code in (401, 403, 429):
+            err = HTTPError("offline", code, "", {}, io.BytesIO())
+            log = self.cli("commit", code=1, replies=[err])
+            self.assertIn(f"HTTP {code}", log)
+            self.assertNotIn("sk-cody-live-test", log)
+            req = self.http.call_args.args[0]
+            self.assertEqual(req.get_header("Authorization"), "Bearer sk-cody-live-test")
+
     def test_openrouter(self):
         os.environ["OPENROUTER_API_KEY"] = "placeholder"
         self.cli("commit", "--provider", "openrouter", "--model", "paid", calls=0, code=1)

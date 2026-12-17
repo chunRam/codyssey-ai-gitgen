@@ -11,6 +11,7 @@ from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
+import ai_client
 import main
 
 ROOT = Path(__file__).resolve().parent
@@ -48,6 +49,7 @@ def sample_repo():
     }
     with tempfile.TemporaryDirectory(dir=ROOT, prefix=".gitgen-demo-") as directory, \
             patch.dict(os.environ, env, clear=True), \
+            patch.object(ai_client, "ENV_FILE", Path(directory) / ".env"), \
             patch.object(socket.socket, "connect", side_effect=AssertionError("외부 통신 금지")), \
             patch("urllib.request.urlopen") as transport:
         try:

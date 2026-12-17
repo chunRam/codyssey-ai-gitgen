@@ -11,11 +11,13 @@ python3 demo.py
 python3 -m unittest -v
 ```
 
-실제 생성에는 `GEMINI_API_KEY` 또는 `OPENROUTER_API_KEY` 환경변수 하나를 설정합니다. [안전한 키 설정 방법](GUIDE.md#2-실제-api용-환경변수-설정)을 확인하고 외부 전송이 허용된 변경에만 사용하세요. 모델에 따라 비용이 발생할 수 있습니다.
+실제 생성에는 [코디세이 API 콘솔](https://usr.codyssey.kr/public-api-console)의 **OpenAI 호환 키**를 사용합니다. `main.py` 옆의 로컬 `.env`에 `CODYSSEY_API_KEY=발급받은키` 한 줄을 추가하세요. 이 파일은 Git에서 제외됩니다. 기본 모델 `gpt-5.4-mini`의 토큰 차감 배수는 콘솔 확인 시점에 **0.5배**입니다.
+
+외부 전송이 허용된 변경에만 실행하세요. 아래 명령은 코디세이 키가 없으면 전송 전에 중단합니다. 다른 공급자와 자동 선택 순서는 [키 설정 방법](GUIDE.md#2-실제-api용-환경변수-설정)을 참고하세요.
 
 ```bash
-python3 main.py commit --safe-mode
-python3 main.py pr --base main --safe-mode
+python3 main.py commit --provider codyssey --safe-mode
+python3 main.py pr --base main --provider codyssey --safe-mode
 ```
 
 첫 명령은 스테이징한 변경으로 `fix: 빈 목록의 평균 계산 시 0 반환` 같은 제목을 만듭니다. 두 번째는 `main`과 현재 브랜치의 차이로 제목과 Why, What, How to Test 세 항목을 만듭니다. [전체 출력 예시](GUIDE.md#4-출력-예시) · [옵션과 사용법](GUIDE.md) · [모의 시연](평가시연.md) · [Gemini 실호출 결과](LIVE.md)

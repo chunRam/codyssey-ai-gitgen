@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[ai_client.AUTO_PROVIDER, *ai_client.PROVIDERS],
         default=DEFAULT_PROVIDER,
         help=(
-            "AI 공급자. auto 는 API Key 가 설정된 공급자를 gemini → openrouter 순으로 사용 "
+            "AI 공급자. auto 는 API Key 가 설정된 공급자를 codyssey → gemini → openrouter 순으로 사용 "
             f"(기본값: {DEFAULT_PROVIDER})"
         ),
     )
@@ -84,7 +84,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--model",
         default=None,
         help=(
-            "사용할 모델 (기본값: gemini 는 "
+            "사용할 모델 (기본값: codyssey 는 "
+            f"{ai_client.CodysseyClient.default_model}, gemini 는 "
             f"{ai_client.GeminiClient.default_model}, openrouter 는 "
             f"{ai_client.OpenRouterClient.default_model})"
         ),

@@ -1,4 +1,4 @@
-"""AI API 를 REST 방식으로 호출하는 모듈. (Gemini, OpenRouter 지원)
+"""AI API 를 REST 방식으로 호출하는 모듈. (Codyssey, Gemini, OpenRouter 지원)
 
 SDK 없이 표준 라이브러리(urllib)로 HTTP 요청을 직접 구성하고, 응답(JSON)을 해석하고,
 실패 원인(키 없음·인증·요청 한도·서버·네트워크·타임아웃)을 사용자에게 알려준다.
@@ -16,9 +16,11 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from http.client import HTTPException
+from pathlib import Path
 
 DEFAULT_TIMEOUT = 60  # 초
 AUTO_PROVIDER = "auto"
+ENV_FILE = Path(__file__).resolve().with_name(".env")
 
 
 class AIError(Exception):
@@ -28,6 +30,23 @@ class AIError(Exception):
         super().__init__(message)
         self.message = message
         self.hint = hint
+
+
+def read_setting(name: str) -> str:
+    """셸 변수가 우선이다. 도구 옆 .env만 읽고 실행 대상 저장소의 설정은 무시한다."""
+    if name in os.environ:
+        return os.environ[name].strip()
+    try:
+        lines = ENV_FILE.read_text(encoding="utf-8-sig").splitlines()
+    except FileNotFoundError:
+        return ""
+    except (OSError, UnicodeError):
+        raise AIError("B3-2의 .env를 읽을 수 없습니다.", "파일 권한과 UTF-8 인코딩을 확인하세요.")
+    for line in reversed(lines):
+        key, sep, value = line.strip().removeprefix("export ").partition("=")
+        if sep and key.strip() == name:
+            return value.partition("#")[0].strip().strip("\"'").strip()
+    return ""
 
 
 @dataclass
@@ -67,13 +86,15 @@ class BaseClient:
 
     @classmethod
     def get_api_key(cls) -> str:
-        """환경변수에서 API Key 를 읽는다. 코드에 키를 적지 않는다."""
-        key = os.environ.get(cls.key_env, "").strip()
+        key = read_setting(cls.key_env)
         if not key:
             raise AIError(
                 f"{cls.key_env} 환경변수가 설정되지 않았습니다.",
                 f'예) export {cls.key_env}="YOUR_KEY"',
             )
+        if key.startswith("sk-cody-") != (cls.provider == "codyssey"):
+            raise AIError(f"{cls.key_env}의 키 형식과 공급자가 일치하지 않습니다.",
+                          "코디세이 콘솔에서 호환 방식과 키를 확인하세요.")
         return key
 
     # ── 공급자별로 구현하는 부분 ──
@@ -106,7 +127,8 @@ class BaseClient:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 data = json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
-            raise self._http_error(error)
+            with error:
+                raise self._http_error(error)
         except (TimeoutError, socket.timeout):
             raise self._timeout_error()
         except urllib.error.URLError as error:
@@ -241,7 +263,7 @@ class GeminiClient(BaseClient):
 
 
 # ──────────────────────────────────────────────────────────────
-# OpenRouter (여러 회사 모델을 OpenAI 호환 형식 하나로 호출)
+# OpenAI 호환 Chat Completions (Codyssey, OpenRouter)
 # ──────────────────────────────────────────────────────────────
 
 
@@ -263,27 +285,8 @@ def to_json_schema(schema: dict) -> dict:
     return converted
 
 
-FREE_SUFFIX = ":free"
-
-
-class OpenRouterClient(BaseClient):
-    """OpenRouter 호출기. 과금을 막기 위해 무료 모델(':free')만 허용한다."""
-
-    provider = "openrouter"
-    key_env = "OPENROUTER_API_KEY"
-    # OpenRouter 주간 사용량 순위(2026-09 기준)에서 가장 많이 쓰이는 무료 모델
-    default_model = "nvidia/nemotron-3-ultra-550b-a55b:free"
-    api_url = "https://openrouter.ai/api/v1/chat/completions"
-
-    def __init__(self, model, temperature, max_tokens, thinking_budget=None, timeout=DEFAULT_TIMEOUT):
-        chosen = model or self.default_model
-        if not chosen.endswith(FREE_SUFFIX):
-            raise AIError(
-                f"OpenRouter 는 무료 모델만 사용하도록 설정되어 있습니다: '{chosen}'",
-                f"이름이 '{FREE_SUFFIX}' 로 끝나는 모델을 지정하세요. "
-                f"(예: --model {self.default_model}, 목록: https://openrouter.ai/models?max_price=0)",
-            )
-        super().__init__(chosen, temperature, max_tokens, thinking_budget, timeout)
+class ChatCompletionsClient(BaseClient):
+    """OpenAI 호환 요청 본문과 응답 파싱을 공유한다."""
 
     def build_request(self, system, prompt, schema):
         body: dict = {
@@ -293,7 +296,6 @@ class OpenRouterClient(BaseClient):
                 {"role": "user", "content": prompt},
             ],
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
         }
         if schema is not None:
             # 답을 정해진 구조의 JSON 으로만 달라고 요청한다.
@@ -302,32 +304,7 @@ class OpenRouterClient(BaseClient):
                 "type": "json_schema",
                 "json_schema": {"name": "draft", "strict": True, "schema": to_json_schema(schema)},
             }
-        if self.thinking_budget is not None:
-            # OpenRouter 공통 추론 설정. 추론을 지원하지 않는 모델에서는 무시된다.
-            if self.thinking_budget == 0:
-                body["reasoning"] = {"enabled": False}
-            elif self.thinking_budget == -1:
-                body["reasoning"] = {"enabled": True}
-            else:
-                body["reasoning"] = {"max_tokens": self.thinking_budget}
-        headers = {
-            "Authorization": f"Bearer {self.api_key}",
-            "X-Title": "codyssey-ai-gitgen",  # OpenRouter 사용 기록에 표시될 앱 이름 (선택)
-        }
-        return self.api_url, headers, body
-
-    def http_error(self, code, detail):
-        if code == 401:
-            return AIError(f"API Key 가 유효하지 않습니다 [HTTP {code}]",
-                           f"{self.key_env} 값을 확인하거나 키를 재발급하세요.")
-        if code == 429:
-            return AIError(f"무료 모델 요청 한도를 초과했습니다 [HTTP {code}]",
-                           "무료 모델은 분당·일일 요청 수 제한이 있습니다. 잠시 후 다시 시도하거나 "
-                           "--model 로 다른 무료 모델을 지정하세요.")
-        if code in (400, 404) and "model" in detail.lower():
-            return AIError(f"모델 '{self.model}' 을 사용할 수 없습니다 [HTTP {code}]",
-                           "무료 모델 목록에서 ID 를 확인하세요: https://openrouter.ai/models?max_price=0")
-        return None
+        return self.api_url, {"Authorization": f"Bearer {self.api_key}"}, body
 
     def parse_response(self, data):
         # OpenRouter 는 상위 공급자의 오류를 HTTP 200 + error 객체로 돌려주기도 한다.
@@ -357,11 +334,85 @@ class OpenRouterClient(BaseClient):
         )
 
 
+class CodysseyClient(ChatCompletionsClient):
+    """코디세이 콘솔의 OpenAI 호환 키 전용."""
+
+    provider = "codyssey"
+    key_env = "CODYSSEY_API_KEY"
+    default_model = "gpt-5.4-mini"
+    api_url = "https://copa.codyssey.kr/v1/chat/completions"
+
+    def build_request(self, system, prompt, schema):
+        url, headers, body = super().build_request(system, prompt, schema)
+        body["max_completion_tokens"] = self.max_tokens
+        return url, headers, body
+
+    def http_error(self, code, detail):
+        if code in (401, 403):
+            return AIError(f"코디세이 인증 또는 권한 오류 [HTTP {code}]",
+                           "CODYSSEY_API_KEY가 OpenAI 호환 키인지, 모델 사용 권한이 있는지 확인하세요.")
+        if code == 429:
+            return AIError("코디세이 요청 한도를 초과했습니다 [HTTP 429]",
+                           "코디세이 API 콘솔에서 잔여 토큰과 요청 제한을 확인하세요.")
+        return None
+
+
+FREE_SUFFIX = ":free"
+
+
+class OpenRouterClient(ChatCompletionsClient):
+    """OpenRouter 호출기. 과금을 막기 위해 무료 모델(':free')만 허용한다."""
+
+    provider = "openrouter"
+    key_env = "OPENROUTER_API_KEY"
+    # OpenRouter 주간 사용량 순위(2026-09 기준)에서 가장 많이 쓰이는 무료 모델
+    default_model = "nvidia/nemotron-3-ultra-550b-a55b:free"
+    api_url = "https://openrouter.ai/api/v1/chat/completions"
+
+    def __init__(self, model, temperature, max_tokens, thinking_budget=None, timeout=DEFAULT_TIMEOUT):
+        chosen = model or self.default_model
+        if not chosen.endswith(FREE_SUFFIX):
+            raise AIError(
+                f"OpenRouter 는 무료 모델만 사용하도록 설정되어 있습니다: '{chosen}'",
+                f"이름이 '{FREE_SUFFIX}' 로 끝나는 모델을 지정하세요. "
+                f"(예: --model {self.default_model}, 목록: https://openrouter.ai/models?max_price=0)",
+            )
+        super().__init__(chosen, temperature, max_tokens, thinking_budget, timeout)
+
+    def build_request(self, system, prompt, schema):
+        url, headers, body = super().build_request(system, prompt, schema)
+        body["max_tokens"] = self.max_tokens
+        if self.thinking_budget is not None:
+            # OpenRouter 공통 추론 설정. 추론을 지원하지 않는 모델에서는 무시된다.
+            if self.thinking_budget == 0:
+                body["reasoning"] = {"enabled": False}
+            elif self.thinking_budget == -1:
+                body["reasoning"] = {"enabled": True}
+            else:
+                body["reasoning"] = {"max_tokens": self.thinking_budget}
+        headers["X-Title"] = "codyssey-ai-gitgen"
+        return url, headers, body
+
+    def http_error(self, code, detail):
+        if code == 401:
+            return AIError(f"API Key 가 유효하지 않습니다 [HTTP {code}]",
+                           f"{self.key_env} 값을 확인하거나 키를 재발급하세요.")
+        if code == 429:
+            return AIError(f"무료 모델 요청 한도를 초과했습니다 [HTTP {code}]",
+                           "무료 모델은 분당·일일 요청 수 제한이 있습니다. 잠시 후 다시 시도하거나 "
+                           "--model 로 다른 무료 모델을 지정하세요.")
+        if code in (400, 404) and "model" in detail.lower():
+            return AIError(f"모델 '{self.model}' 을 사용할 수 없습니다 [HTTP {code}]",
+                           "무료 모델 목록에서 ID 를 확인하세요: https://openrouter.ai/models?max_price=0")
+        return None
+
+
 # ──────────────────────────────────────────────────────────────
 # 공급자 선택
 # ──────────────────────────────────────────────────────────────
 
 PROVIDERS: dict[str, type[BaseClient]] = {
+    CodysseyClient.provider: CodysseyClient,
     GeminiClient.provider: GeminiClient,
     OpenRouterClient.provider: OpenRouterClient,
 }
@@ -372,12 +423,12 @@ def resolve_provider(name: str) -> type[BaseClient]:
     if name != AUTO_PROVIDER:
         return PROVIDERS[name]
     for client_class in PROVIDERS.values():
-        if os.environ.get(client_class.key_env, "").strip():
+        if read_setting(client_class.key_env):
             return client_class
     envs = " 또는 ".join(c.key_env for c in PROVIDERS.values())
     raise AIError(
         f"API Key 환경변수가 설정되지 않았습니다. ({envs})",
-        '예) export GEMINI_API_KEY="YOUR_KEY"  또는  export OPENROUTER_API_KEY="YOUR_KEY"',
+        'B3-2의 .env에 CODYSSEY_API_KEY를 설정하거나 위 환경변수 중 하나를 지정하세요.',
     )
 
 
